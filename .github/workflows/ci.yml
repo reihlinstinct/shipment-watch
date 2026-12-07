@@ -16,5 +16,5 @@ jobs:
           python-version: "3.12"
       - name: Unit tests
         run: |
-          pip install pytest
+          pip install pytest -r requirements.txt
           PYTHONPATH=. python -m pytest -q test_watch.py
