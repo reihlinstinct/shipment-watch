@@ -25,12 +25,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: |
-          pip install -r requirements.txt
-          python -m playwright install --with-deps chromium
+        run: pip install -r requirements.txt
       - name: Check
         env:
           SHIPMENTS: ${{ secrets.SHIPMENTS }}
+          TRACK17_TOKEN: ${{ secrets.TRACK17_TOKEN }}
           STATE_KEY: ${{ secrets.STATE_KEY }}
           MAIL_PASSPHRASE: ${{ secrets.MAIL_PASSPHRASE }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
@@ -38,7 +37,7 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
-        run: python src/watch.py
+        run: python watch.py
       - name: Save encrypted state
         run: |
           [ -f state/state.json.gpg ] || exit 0
