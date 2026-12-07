@@ -1,0 +1,54 @@
+name: watch
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch encrypted state
+        run: |
+          mkdir -p state
+          if git ls-remote --exit-code --heads origin state >/dev/null 2>&1; then
+            git fetch --depth=1 origin state
+            git show FETCH_HEAD:state.json.gpg > state/state.json.gpg 2>/dev/null || true
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Check
+        env:
+          SHIPMENTS: ${{ secrets.SHIPMENTS }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          MAIL_PASSPHRASE: ${{ secrets.MAIL_PASSPHRASE }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: python watch.py
+      - name: Save encrypted state
+        run: |
+          [ -f state/state.json.gpg ] || exit 0
+          git config user.name "shipment-watch"
+          git config user.email "shipment-watch@users.noreply.github.com"
+          tmp=$(mktemp -d)
+          cp state/state.json.gpg "$tmp/state.json.gpg"
+          git checkout --orphan state-new
+          git rm -rf . >/dev/null 2>&1 || true
+          cp "$tmp/state.json.gpg" state.json.gpg
+          git add -f state.json.gpg
+          git commit -m "state" >/dev/null
+          git push -f origin HEAD:state
