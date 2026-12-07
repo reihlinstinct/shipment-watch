@@ -50,11 +50,23 @@ def clean(text: str) -> str:
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
+DIAG = []
+
+
+def note(site: str, text: str, ok: bool):
+    """Record a non-sensitive diagnostic: site, page length, a few keyword flags."""
+    low = text.lower()
+    flags = [k for k in ("access denied", "captcha", "blocked", "robot", "verify", "forbidden",
+                         "detaillierter", "information regarding", "no information") if k in low]
+    DIAG.append(f"{site} ok={ok} len={len(text)} flags={','.join(flags) or '-'}")
+
+
 def read_deutschepost(page, number: str):
     page.goto(f"https://www.deutschepost.de/de/s/sendungsverfolgung.html?piececode={number}",
               wait_until="load", timeout=60000)
     page.wait_for_timeout(8000)
     text = page.inner_text("body")
+    note("dp", text, "Detaillierter Sendungsverlauf" in text)
     if "Detaillierter Sendungsverlauf" not in text:
         return None
     part = text.split("Details zu Ihrer Sendung", 1)[-1]
@@ -67,6 +79,7 @@ def read_israelpost(page, number: str):
               wait_until="load", timeout=60000)
     page.wait_for_timeout(8000)
     text = page.inner_text("body")
+    note("ip", text, "Information regarding" in text)
     if any(s in text for s in NO_INFO) or "Information regarding" not in text:
         return None
     part = text.split("Information regarding", 1)[-1]
@@ -87,7 +100,8 @@ def check(numbers):
                     continue
                 try:
                     r = reader(page, n)
-                except Exception:
+                except Exception as exc:
+                    DIAG.append(f"{reader.__name__} exc={type(exc).__name__}")
                     r = None
                 if r:
                     parts.append(f"[{reader.__name__}]\n{r}")
@@ -139,6 +153,8 @@ def main():
             changes.append(f"{n}\n{text}")
         new[n] = {"hash": h, "text": text}
     first_run = not old
+    for line in DIAG:
+        print(line)
     print(f"parcels={len(numbers)} read={len(numbers) - unknown} unknown={unknown} "
           f"changed={len(changes)} first_run={first_run}")
     if changes:
