@@ -64,9 +64,14 @@ def note(site: str, text: str, ok: bool):
 def read_deutschepost(page, number: str):
     page.goto(f"https://www.deutschepost.de/de/s/sendungsverfolgung.html?piececode={number}",
               wait_until="load", timeout=60000)
-    page.wait_for_timeout(8000)
+    try:
+        page.wait_for_function(
+            "document.body.innerText.includes('Detaillierter Sendungsverlauf')", timeout=30000)
+    except Exception:
+        pass
     text = page.inner_text("body")
     note("dp", text, "Detaillierter Sendungsverlauf" in text)
+    DIAG.append(f"dp title_len={len(page.title())} http_title_has_post={'post' in page.title().lower()}")
     if "Detaillierter Sendungsverlauf" not in text:
         return None
     part = text.split("Details zu Ihrer Sendung", 1)[-1]
@@ -90,8 +95,13 @@ def read_israelpost(page, number: str):
 def check(numbers):
     results = {}
     with sync_playwright() as p:
-        browser = p.chromium.launch()
-        ctx = browser.new_context(locale="en-US")
+        browser = p.chromium.launch(
+            args=["--disable-blink-features=AutomationControlled"])
+        ctx = browser.new_context(
+            locale="de-DE",
+            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            viewport={"width": 1366, "height": 900})
         page = ctx.new_page()
         for n in numbers:
             parts = []
