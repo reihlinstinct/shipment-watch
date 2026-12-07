@@ -1,0 +1,22 @@
+name: curl-test
+on:
+  workflow_dispatch:
+jobs:
+  curl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Curl Israel Post from runner
+        env:
+          SHIPMENTS: ${{ secrets.SHIPMENTS }}
+        run: |
+          RS=$(printf '%s\n' "$SHIPMENTS" | sed -n 2p)
+          URL="https://israelpost.co.il/itemtrace?itemcode=${RS}"
+          echo "== runner egress ip =="
+          curl -s --max-time 10 https://api.ipify.org || true; echo
+          echo "== homepage =="
+          curl -s -o /dev/null -w 'status=%{http_code} ip=%{remote_ip}\n' --max-time 20 'https://israelpost.co.il/'
+          echo "== itemtrace status =="
+          curl -s -o /dev/null -w 'status=%{http_code} ip=%{remote_ip}\n' --max-time 20 "$URL"
+          echo "== itemtrace response headers =="
+          curl -s -D - -o /dev/null --max-time 20 "$URL" | grep -iv '^location:' | head -20
