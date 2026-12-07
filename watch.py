@@ -1,4 +1,4 @@
-"""Check parcel tracking pages and mail an encrypted note when something changes.
+"""Check parcel tracking via the 17TRACK API and mail an encrypted note on changes.
 
 Nothing sensitive is printed. Only counts and the words changed/unchanged.
 """
@@ -10,13 +10,15 @@ import smtplib
 import subprocess
 import sys
 import tempfile
+import time
 from email.message import EmailMessage
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+import requests
 
 STATE_FILE = Path(os.environ.get("STATE_FILE", "state/state.json.gpg"))
-NO_INFO = ("There is no information regarding", "אין מידע")
+API = "https://api.17track.net/track/v2.4"
+DIAG = []
 
 
 def gpg_encrypt(data: bytes, passphrase: str) -> bytes:
@@ -50,73 +52,52 @@ def clean(text: str) -> str:
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
-DIAG = []
+def api_post(path: str, payload) -> dict:
+    r = requests.post(
+        API + path,
+        headers={"17token": os.environ["TRACK17_TOKEN"],
+                 "Content-Type": "application/json"},
+        json=payload, timeout=60)
+    DIAG.append(f"api {path} http={r.status_code}")
+    r.raise_for_status()
+    body = r.json()
+    DIAG.append(f"api {path} code={body.get('code')}")
+    return body
 
 
-def note(site: str, text: str, ok: bool):
-    """Record a non-sensitive diagnostic: site, page length, a few keyword flags."""
-    low = text.lower()
-    flags = [k for k in ("access denied", "captcha", "blocked", "robot", "verify", "forbidden",
-                         "detaillierter", "information regarding", "no information") if k in low]
-    DIAG.append(f"{site} ok={ok} len={len(text)} flags={','.join(flags) or '-'}")
-
-
-def read_deutschepost(page, number: str):
-    page.goto(f"https://www.deutschepost.de/de/s/sendungsverfolgung.html?piececode={number}",
-              wait_until="load", timeout=60000)
-    try:
-        page.wait_for_function(
-            "document.body.innerText.includes('Detaillierter Sendungsverlauf')", timeout=30000)
-    except Exception:
-        pass
-    text = page.inner_text("body")
-    note("dp", text, "Detaillierter Sendungsverlauf" in text)
-    DIAG.append(f"dp title_len={len(page.title())} http_title_has_post={'post' in page.title().lower()}")
-    if "Detaillierter Sendungsverlauf" not in text:
-        return None
-    part = text.split("Details zu Ihrer Sendung", 1)[-1]
-    part = part.split("Benachrichtigungen aktivieren", 1)[0]
-    return clean(part)
-
-
-def read_israelpost(page, number: str):
-    page.goto(f"https://israelpost.co.il/itemtrace?itemcode={number}",
-              wait_until="load", timeout=60000)
-    page.wait_for_timeout(8000)
-    text = page.inner_text("body")
-    note("ip", text, "Information regarding" in text)
-    if any(s in text for s in NO_INFO) or "Information regarding" not in text:
-        return None
-    part = text.split("Information regarding", 1)[-1]
-    part = part.split("Please enter your tracking number", 1)[0]
-    return clean(part)
+def summarize(item: dict) -> str:
+    ti = item.get("track_info") or {}
+    status = (ti.get("latest_status") or {}).get("status") or ""
+    ev = ti.get("latest_event") or {}
+    parts = [status, ev.get("time_iso") or "", ev.get("location") or "",
+             ev.get("description") or ""]
+    return clean(" | ".join(p for p in parts if p))
 
 
 def check(numbers):
-    results = {}
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            args=["--disable-blink-features=AutomationControlled"])
-        ctx = browser.new_context(
-            locale="de-DE",
-            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
-            viewport={"width": 1366, "height": 900})
-        page = ctx.new_page()
+    try:
+        api_post("/register", [{"number": n} for n in numbers])
+    except Exception as exc:
+        DIAG.append(f"register exc={type(exc).__name__}")
+    results = {n: None for n in numbers}
+    for attempt in (1, 2):
+        try:
+            resp = api_post("/gettrackinfo", [{"number": n} for n in numbers])
+        except Exception as exc:
+            DIAG.append(f"gettrackinfo exc={type(exc).__name__}")
+            break
+        accepted = ((resp.get("data") or {}).get("accepted")) or []
+        bynum = {i.get("number"): i for i in accepted if i.get("number")}
+        missing = [n for n in numbers if not summarize(bynum.get(n) or {})]
         for n in numbers:
-            parts = []
-            for reader in (read_deutschepost, read_israelpost):
-                if reader is read_deutschepost and not n.endswith("DE"):
-                    continue
-                try:
-                    r = reader(page, n)
-                except Exception as exc:
-                    DIAG.append(f"{reader.__name__} exc={type(exc).__name__}")
-                    r = None
-                if r:
-                    parts.append(f"[{reader.__name__}]\n{r}")
-            results[n] = "\n\n".join(parts) if parts else None
-        browser.close()
+            s = summarize(bynum.get(n) or {})
+            if s:
+                results[n] = s
+        DIAG.append(f"missing={len(missing)} attempt={attempt}")
+        if not missing:
+            break
+        if attempt == 1:
+            time.sleep(45)
     return results
 
 
