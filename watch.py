@@ -1,6 +1,6 @@
 """Check parcel tracking via the 17TRACK API and mail an encrypted note on changes.
 
-Nothing sensitive is printed. Only counts and the words changed/unchanged.
+Nothing sensitive is printed. Diagnostics are aggregate counts.
 """
 import hashlib
 import json
@@ -18,7 +18,15 @@ import requests
 
 STATE_FILE = Path(os.environ.get("STATE_FILE", "state/state.json.gpg"))
 API = "https://api.17track.net/track/v2.4"
-DIAG = []
+AUTH_CODES = {-18010001, -18010002, -18010004, -18010005}
+
+
+class ProviderUnavailable(Exception):
+    pass
+
+
+class ProviderAuthError(ProviderUnavailable):
+    pass
 
 
 def gpg_encrypt(data: bytes, passphrase: str) -> bytes:
@@ -53,48 +61,74 @@ def clean(text: str) -> str:
 
 
 def api_post(path: str, payload) -> dict:
-    r = requests.post(
-        API + path,
-        headers={"17token": os.environ["TRACK17_TOKEN"],
-                 "Content-Type": "application/json"},
-        json=payload, timeout=60)
-    DIAG.append(f"api {path} http={r.status_code}")
-    r.raise_for_status()
-    body = r.json()
-    DIAG.append(f"api {path} code={body.get('code')}")
+    token = os.environ.get("TRACK17_TOKEN")
+    if not token:
+        raise ProviderAuthError
+    try:
+        r = requests.post(
+            API + path,
+            headers={"17token": token, "Content-Type": "application/json"},
+            json=payload, timeout=60)
+        if r.status_code in (401, 403):
+            raise ProviderAuthError
+        r.raise_for_status()
+        body = r.json()
+    except (requests.RequestException, ValueError):
+        raise ProviderUnavailable from None
+    if not isinstance(body, dict) or type(body.get("code")) is not int:
+        raise ProviderUnavailable
+    if body["code"] in AUTH_CODES:
+        raise ProviderAuthError
+    if body["code"] != 0:
+        raise ProviderUnavailable
     return body
 
 
 def summarize(item: dict) -> str:
-    ti = item.get("track_info") or {}
-    status = (ti.get("latest_status") or {}).get("status") or ""
-    ev = ti.get("latest_event") or {}
-    parts = [status, ev.get("time_iso") or "", ev.get("location") or "",
-             ev.get("description") or ""]
-    return clean(" | ".join(p for p in parts if p))
+    ti = item.get("track_info")
+    if not isinstance(ti, dict):
+        return ""
+    latest = ti.get("latest_status")
+    status = latest.get("status") if isinstance(latest, dict) else None
+    ev = ti.get("latest_event")
+    if not isinstance(ev, dict):
+        ev = {}
+    parts = [status, ev.get("time_iso"), ev.get("location"), ev.get("description")]
+    return clean(" | ".join(p.strip() for p in parts if isinstance(p, str) and p.strip()))
 
 
 def check(numbers):
+    payload = [{"number": n} for n in numbers]
+    results = dict.fromkeys(numbers)
+    if not numbers:
+        return results
     try:
-        api_post("/register", [{"number": n} for n in numbers])
-    except Exception as exc:
-        DIAG.append(f"register exc={type(exc).__name__}")
-    results = {n: None for n in numbers}
+        api_post("/register", payload)
+    except ProviderAuthError:
+        raise
+    except ProviderUnavailable:
+        # A transient registration failure need not block existing registrations.
+        pass
     for attempt in (1, 2):
         try:
-            resp = api_post("/gettrackinfo", [{"number": n} for n in numbers])
-        except Exception as exc:
-            DIAG.append(f"gettrackinfo exc={type(exc).__name__}")
-            break
-        accepted = ((resp.get("data") or {}).get("accepted")) or []
-        bynum = {i.get("number"): i for i in accepted if i.get("number")}
-        missing = [n for n in numbers if not summarize(bynum.get(n) or {})]
-        for n in numbers:
-            s = summarize(bynum.get(n) or {})
-            if s:
-                results[n] = s
-        DIAG.append(f"missing={len(missing)} attempt={attempt}")
-        if not missing:
+            resp = api_post("/gettrackinfo", payload)
+            data = resp.get("data")
+            accepted = data.get("accepted") if isinstance(data, dict) else None
+            if not isinstance(accepted, list):
+                raise ProviderUnavailable
+        except ProviderAuthError:
+            raise
+        except ProviderUnavailable:
+            accepted = []
+        for item in accepted:
+            if not isinstance(item, dict):
+                continue
+            number = item.get("number")
+            if isinstance(number, str) and number in results:
+                summary = summarize(item)
+                if summary:
+                    results[number] = summary
+        if all(results.values()):
             break
         if attempt == 1:
             time.sleep(45)
@@ -123,7 +157,8 @@ def send_mail(body: str):
 
 
 def main():
-    numbers = [x.strip() for x in os.environ["SHIPMENTS"].splitlines() if x.strip()]
+    numbers = list(dict.fromkeys(
+        x.strip() for x in os.environ.get("SHIPMENTS", "").splitlines() if x.strip()))
     state_key = os.environ["STATE_KEY"]
     old = {}
     if STATE_FILE.exists():
@@ -131,7 +166,12 @@ def main():
             old = json.loads(gpg_decrypt(STATE_FILE.read_bytes(), state_key))
         except Exception:
             old = {}
-    results = check(numbers)
+    auth_failure = 0
+    try:
+        results = check(numbers)
+    except ProviderAuthError:
+        auth_failure = 1
+        results = dict.fromkeys(numbers)
     new = dict(old)
     changes = []
     unknown = 0
@@ -143,18 +183,20 @@ def main():
         if old.get(n, {}).get("hash") != h:
             changes.append(f"{n}\n{text}")
         new[n] = {"hash": h, "text": text}
-    first_run = not old
-    for line in DIAG:
-        print(line)
-    print(f"parcels={len(numbers)} read={len(numbers) - unknown} unknown={unknown} "
-          f"changed={len(changes)} first_run={first_run}")
+    read = len(numbers) - unknown
+    print(f"parcels={len(numbers)} read={read} unknown={unknown} "
+          f"changed={len(changes)} auth_failure={auth_failure}")
+    if auth_failure or not read:
+        return 1
     if changes:
-        send_mail("\n\n----\n\n".join(changes))
-        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        STATE_FILE.write_bytes(gpg_encrypt(json.dumps(new).encode(), state_key))
-        print("changed")
-    else:
-        print("unchanged")
+        try:
+            encrypted = gpg_encrypt(json.dumps(new).encode(), state_key)
+            send_mail("\n\n----\n\n".join(changes))
+            STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            STATE_FILE.write_bytes(encrypted)
+        except (KeyError, ValueError, OSError, subprocess.SubprocessError, smtplib.SMTPException):
+            print("output_failures=1")
+            return 1
     return 0
 
 
