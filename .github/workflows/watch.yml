@@ -1,7 +1,7 @@
 name: watch
 on:
-  schedule:
-    - cron: "17 */3 * * *"
+  # Automatic runs are paused pending verified provider authentication.
+  # Manual dispatch is reserved for a separately reviewed recovery.
   workflow_dispatch:
 permissions:
   contents: write
