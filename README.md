@@ -1,6 +1,9 @@
 # shipment-watch
 
-Checks the public tracking pages for a few parcels every 3 hours from GitHub Actions.
+Checks the public tracking pages for a few parcels from GitHub Actions.
+The intended schedule is every three hours, but automatic runs are paused
+pending verified provider authentication. Manual dispatch is reserved for a
+separately reviewed recovery.
 When the status of any parcel changes, it sends one encrypted email. Otherwise it stays silent.
 
 This repo is public, so it holds no personal data. Tracking numbers, mail settings and keys
@@ -36,4 +39,6 @@ Save the attachment and run `gpg --decrypt update.txt.gpg`. Enter `MAIL_PASSPHRA
 
 ## Cost
 
-Public repos get free Actions minutes. A run takes a few minutes, 8 times a day.
+Public repos get free Actions minutes. A run takes a few minutes. The intended
+three-hour schedule would run eight times per day; while paused, there are no
+scheduled watch runs.
